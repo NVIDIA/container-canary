@@ -102,7 +102,13 @@ func CheckForDocker() error {
 	}
 
 	if _, err := exec.Command("docker", "ps").Output(); err != nil {
-		return errors.New("Docker requires root privileges to run")
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if detail := strings.TrimSpace(string(exitErr.Stderr)); detail != "" {
+				return fmt.Errorf("docker ps failed: %w: %s", err, detail)
+			}
+		}
+		return fmt.Errorf("docker ps failed: %w", err)
 	}
 	return nil
 }
