@@ -18,13 +18,51 @@
 package container
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	canaryv1 "github.com/nvidia/container-canary/internal/apis/v1"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 )
+
+func TestCheckForDocker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test Docker CLI uses a POSIX shell")
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	assert.EqualError(t, CheckForDocker(), "Docker is missing")
+
+	const docker = `#!/bin/sh
+[ "$*" = "ps" ] || exit 2
+echo "container list"
+echo "$TEST_DOCKER_STDERR" >&2
+exit "$TEST_DOCKER_EXIT"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0755))
+	t.Setenv("TEST_DOCKER_EXIT", "0")
+	t.Setenv("TEST_DOCKER_STDERR", "warning")
+	assert.NoError(t, CheckForDocker())
+
+	t.Setenv("TEST_DOCKER_EXIT", "1")
+	for _, tc := range []struct{ stderr, want string }{
+		{"cannot connect to the Docker daemon", "docker ps failed: exit status 1: cannot connect to the Docker daemon"},
+		{"permission denied", "docker ps failed: exit status 1: permission denied"},
+		{"", "docker ps failed: exit status 1"},
+	} {
+		t.Setenv("TEST_DOCKER_STDERR", tc.stderr)
+		err := CheckForDocker()
+		assert.EqualError(t, err, tc.want)
+		var exitErr *exec.ExitError
+		assert.ErrorAs(t, err, &exitErr)
+	}
+}
 
 func TestDockerContainer(t *testing.T) {
 	assert := assert.New(t)
