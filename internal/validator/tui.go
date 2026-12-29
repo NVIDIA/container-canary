@@ -32,7 +32,9 @@ type model struct {
 	container               container.ContainerInterface
 	containerStarted        bool
 	containerStartupTimeout int
-	results                 []checkResult
+	results                 []*checkResult
+	completed               int
+	printed                 int
 	allChecksPassed         bool
 	spinner                 spinner.Model
 	progress                progress.Model
@@ -96,7 +98,7 @@ func (m model) View() string {
 			return fmt.Sprintf("%s Starting container\n", m.spinner.View()) + help
 		}
 
-		if len(m.results) < len(m.validator.Checks) {
+		if m.completed < len(m.validator.Checks) {
 			return m.progress.View() + "\n" + help
 		}
 	}
@@ -148,10 +150,14 @@ func handleContainerStarted(m model, msg containerStarted) (model, tea.Cmd) {
 		commands = append(commands, tea.Printf("Running container with command '%s'", status.RunCommand))
 	}
 	commands = append(commands, tea.Printf("Validating %s against %s", highlightStyle(m.image), highlightStyle(m.validator.Name)))
-	for _, check := range m.validator.Checks {
-		commands = append(commands, runCheck(m.sub, m.container, check))
+
+	m.results = make([]*checkResult, len(m.validator.Checks))
+	checks := make([]tea.Cmd, len(m.validator.Checks))
+	for i, check := range m.validator.Checks {
+		checks[i] = runCheck(m.sub, m.container, i, check)
 	}
-	return m, tea.Batch(commands...)
+	commands = append(commands, tea.Batch(checks...))
+	return m, tea.Sequence(commands...)
 }
 
 func handleContainerFailed(m model, msg containerFailed) (model, tea.Cmd) {
@@ -160,34 +166,46 @@ func handleContainerFailed(m model, msg containerFailed) (model, tea.Cmd) {
 }
 
 func handleCheckResult(m model, msg checkResult) (model, tea.Cmd) {
-	var commands []tea.Cmd
-	var printCommands []tea.Cmd
-	m.results = append(m.results, msg)
+	m.results[msg.Index] = &msg
+	m.completed++
 	if !msg.Passed {
 		m.allChecksPassed = false
 	}
-	printCommands = append(printCommands,
-		tea.Printf(" %-50s [%s]", msg.Description, getStatus(msg.Passed, msg.Error)))
-	if len(m.results) == len(m.validator.Checks) {
+	if m.allChecksPassed {
+		m.progress.FullColor = "10"
+	} else {
+		m.progress.FullColor = "9"
+	}
+	animate := m.progress.SetPercent(float64(m.completed) / float64(len(m.results)))
+
+	// Checks run concurrently. Only print the contiguous results that are
+	// ready in manifest order, even when several checks share a description.
+	var commands []tea.Cmd
+	for m.printed < len(m.results) && m.results[m.printed] != nil {
+		result := m.results[m.printed]
+		description := m.validator.Checks[m.printed].Description
+		commands = append(commands, tea.Printf(" %-50s [%s]", description, getStatus(result.Passed, result.Error)))
+		m.printed++
+	}
+
+	// Keep printing and shutdown in one sequence. A nested sequence would
+	// start asynchronously and could lose the last lines when the program quits.
+	if m.completed < len(m.results) {
+		commands = append(commands, tea.Batch(waitForChecks(m.sub), animate))
+	} else {
+		if m.tty {
+			commands = append(commands, tea.Println(m.progress.ViewAs(m.progress.Percent())))
+		}
 		if m.allChecksPassed {
-			printCommands = append(printCommands, tea.Println(passedStyle("validation passed")))
+			commands = append(commands, tea.Println(passedStyle("validation passed")))
 		} else {
-			printCommands = append(printCommands, tea.Println(failedStyle("validation failed")))
+			commands = append(commands, tea.Println(failedStyle("validation failed")))
 		}
 		if !m.allChecksPassed && m.debug {
-			printCommands = append(printCommands, tea.Println("Leaving container running for debugging..."))
+			commands = append(commands, tea.Println("Leaving container running for debugging..."))
 		} else {
 			commands = append(commands, shutdown(m.container))
 		}
-	} else {
-		if m.allChecksPassed {
-			m.progress.FullColor = "10"
-		} else {
-			m.progress.FullColor = "9"
-		}
-		commands = append(commands,
-			waitForChecks(m.sub),
-			m.progress.SetPercent(float64(len(m.results))/float64(len(m.validator.Checks))))
 	}
-	return m, tea.Sequence(tea.Sequence(printCommands...), tea.Batch(commands...))
+	return m, tea.Sequence(commands...)
 }
