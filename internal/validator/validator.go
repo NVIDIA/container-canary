@@ -42,9 +42,9 @@ var failedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Render
 var highlightStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Render
 
 type checkResult struct {
-	Description string
-	Passed      bool
-	Error       error
+	Index  int
+	Passed bool
+	Error  error
 }
 
 type containerFailed struct {
@@ -157,7 +157,7 @@ func waitForChecks(sub chan checkResult) tea.Cmd {
 	}
 }
 
-func runCheck(results chan<- checkResult, c container.ContainerInterface, check canaryv1.Check) tea.Cmd {
+func runCheck(results chan<- checkResult, c container.ContainerInterface, index int, check canaryv1.Check) tea.Cmd {
 	return func() tea.Msg {
 		var p bool
 		var err error
@@ -169,10 +169,9 @@ func runCheck(results chan<- checkResult, c container.ContainerInterface, check 
 		} else if check.Probe.TCPSocket != nil {
 			p, err = executeCheck(TCPSocketCheck, c, &check.Probe)
 		} else {
-			results <- checkResult{check.Description, false, fmt.Errorf("check '%s' has no known probes", check.Name)}
-			return nil
+			err = fmt.Errorf("check '%s' has no known probes", check.Name)
 		}
-		results <- checkResult{check.Description, p, err}
+		results <- checkResult{Index: index, Passed: p, Error: err}
 		return nil
 	}
 }
